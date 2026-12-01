@@ -7,8 +7,13 @@
  * @license MIT License
  */
 
-let bg = B.getBackgroundPage()
-let audioSrc = bg.audioSrc || {}
+// MV3: 语音/跟读链路暂不实现，这里只保证页面不报错
+let bg = {
+    textTmp: '',
+    getAudioBlob: () => Promise.resolve(null),
+}
+let audioSrc = {}
+bgCall('getVar', 'textTmp').then(v => { bg.textTmp = v || '' }).catch(() => null)
 let maxDuration = 5000
 let practiceNum = 0
 let listen = {}, listen2 = {}, record, compare

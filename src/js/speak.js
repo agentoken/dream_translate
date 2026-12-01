@@ -99,16 +99,17 @@ function voiceListSort(list) {
 }
 
 function speak(text, options) {
-    // console.log(text, options)
+    // MV3: sliceStr 改由消息从 service worker 获取
     if (text) {
-        let arr = B.getBackgroundPage().sliceStr(text, 128)
-        arr.forEach((v, k) => {
-            if (k === 0) {
-                B.tts.speak(v, options)
-            } else {
-                B.tts.speak(v, Object.assign({enqueue: true}, options))
-            }
-        })
+        bgCall('sliceStr', text, 128).then(arr => {
+            (arr || []).forEach((v, k) => {
+                if (k === 0) {
+                    B.tts.speak(v, options)
+                } else {
+                    B.tts.speak(v, Object.assign({enqueue: true}, options))
+                }
+            })
+        }).catch(() => null)
     }
 }
 

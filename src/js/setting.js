@@ -267,7 +267,7 @@ function settingOcr() {
     let boxEl = $('baidu_ocr_box')
     let akEl = S('input[name="baidu_orc_ak"]')
     let skEl = S('input[name="baidu_orc_sk"]')
-    let clearFn = () => localStorage['clearOcrExpires'] = 'true'
+    let clearFn = () => sendMessage({action: 'clearOcrToken'}).catch(() => null)
     let el = N('ocrType')
     el && el.forEach(v => {
         v.addEventListener('change', function () {
@@ -462,10 +462,7 @@ function clearSetting() {
 }
 
 function sendSetting(setting, updateIcon, resetDialog) {
-    if (B.getBackgroundPage) {
-        B.getBackgroundPage().saveSettingAll(setting, updateIcon, resetDialog)
-    } else {
-        // firefox 在 iframe 下功能缺失，所以通过 message 处理
-        sendMessage({action: 'saveSetting', setting, updateIcon, resetDialog})
-    }
+    // MV3: 统一通过消息通知 service worker
+    sendMessage({action: 'saveSetting', setting, updateIcon, resetDialog})
+        .catch(err => debug('saveSetting error:', err))
 }

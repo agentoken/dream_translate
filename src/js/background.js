@@ -12,22 +12,31 @@ let searchText, searchList
 let ocrToken = '', ocrExpires = 0
 var textTmp = ''
 var historyMax = 3000
-document.addEventListener('DOMContentLoaded', async function () {
+let initPromise = null
+let ocrClearRequested = false
+let scribbleTmpMemory = 'off'
+let lastHistory = ''
+let menuUrls = {}
+
+// MV3: service worker 没有 DOMContentLoaded，改为显式初始化，
+// 每次 worker 唤醒都会重新执行（状态从 chrome.storage 恢复）
+async function initBackground() {
     let languageList = '', dialogCSS = '', dictionaryCSS = {}
-    await fetch('../conf/conf.json').then(r => r.json()).then(r => {
+    await lsInit()
+    await fetch(B.root + 'conf/conf.json').then(r => r.json()).then(r => {
         conf = r
     })
-    await fetch('../conf/searchText.txt').then(r => r.text()).then(str => {
+    await fetch(B.root + 'conf/searchText.txt').then(r => r.text()).then(str => {
         searchText = str
     })
-    await fetch('../conf/language.json').then(r => r.text()).then(s => {
+    await fetch(B.root + 'conf/language.json').then(r => r.text()).then(s => {
         languageList += s
     })
-    await fetch('../css/dmx_dialog.css').then(r => r.text()).then(s => {
+    await fetch(B.root + 'css/dmx_dialog.css').then(r => r.text()).then(s => {
         dialogCSS += minCss(s)
     })
     for (let name of conf.dictionaryCSS) {
-        await fetch(`../css/${name}.css`).then(r => r.text()).then(s => {
+        await fetch(B.root + `css/${name}.css`).then(r => r.text()).then(s => {
             dictionaryCSS[name] = minCss(s)
         })
     }
@@ -39,31 +48,51 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (!r.searchText) saveSearchText('') // 如果为空，设置默认值
     })
 
-    // 最大保存历史记录数
-    if (localStorage['historyMax']) historyMax = Number(localStorage['historyMax'])
-
-    // 加载 js
-    loadJs(uniqueArray(Object.keys(conf.translateList).concat(Object.keys(conf.translateTTSList))), 'translate')
-    loadJs(Object.keys(conf.dictionaryList), 'dictionary')
-
-    // 添加菜单
-    setting.searchMenus.forEach(name => {
-        let url = searchList[name]
-        url && addMenu(name, name, url)
+    // 最大保存历史记录数：MV3 改从 chrome.storage 读取
+    await new Promise(resolve => {
+        B.storage.local.get('historyMax', r => {
+            if (r && r.historyMax !== undefined) historyMax = Number(r.historyMax)
+            resolve()
+        })
     })
 
-    // 初始数据库
-    idb('favorite', 1, initFavorite) // 否则第一次安装时，"我的收藏"需要刷新一下才能正常看到数据。
+    // 翻译/词典 SDK 由 sw.js 用 importScripts 静态装载，不再注入 script 标签
+    rebuildMenus()
 
-    // 查看全部数据
+    idb('favorite', 1, initFavorite).catch(err => debug('initFavorite error:', err))
+
     storageShowAll()
-})
+}
 
-// 添加上下文菜单
-B.contextMenus.create({
-    title: "梦想翻译“%s”",
-    contexts: ["selection"],
-    onclick: function (info, tab) {
+function ensureInit() {
+    if (!initPromise) {
+        initPromise = initBackground().catch(err => {
+            initPromise = null
+            throw err
+        })
+    }
+    return initPromise
+}
+
+// 添加上下文菜单：MV3 要求 create 带 id，且必须用 onClicked 代替 onclick
+function rebuildMenus() {
+    if (!B.contextMenus) return
+    B.contextMenus.removeAll(() => {
+        B.contextMenus.create({
+            id: 'dmx_translate',
+            title: "梦想翻译“%s”",
+            contexts: ["selection"],
+        })
+        ;(setting.searchMenus || []).forEach(name => {
+            let url = searchList[name]
+            url && addMenu(name, name, url)
+        })
+    })
+}
+
+B.contextMenus.onClicked.addListener(function (info, tab) {
+    const mid = String(info.menuItemId || '')
+    if (mid === 'dmx_translate') {
         if (!info.selectionText) return
         let msg = {action: 'contextMenus', text: info.selectionText}
         if (tab && tab.id > 0) {
@@ -71,12 +100,52 @@ B.contextMenus.create({
         } else {
             getActiveTabId().then(tabId => sendTabMessage(tabId, msg))
         }
+    } else if (mid.indexOf('page_') === 0) {
+        let url = menuUrls[mid]
+        if (url) B.tabs.create({url: (new URL(url)).origin})
+    } else if (mid.indexOf('selection_') === 0) {
+        let url = menuUrls[mid]
+        if (url && info.selectionText) B.tabs.create({url: url.format(decodeURIComponent(info.selectionText))})
     }
 })
 
-// 监听消息
+// 监听消息：监听器在 importScripts 阶段同步注册，异步处理前先等初始化
 B.onMessage.addListener(function (m, sender, sendResponse) {
+    if (!m || m.to === 'offscreen') return
+    if (m.action === 'bgCall') {
+        ensureInit().then(() => handleBgCall(m)).then(sendResponse)
+            .catch(e => sendResponse({error: String(e)}))
+        return true
+    }
     sendResponse()
+    ensureInit().then(() => handleMessage(m, sender))
+        .catch(err => debug('message handle error:', err))
+})
+
+// 替代 chrome.extension.getBackgroundPage() 的前台调用白名单
+function handleBgCall(m) {
+    const args = m.args || []
+    switch (m.method) {
+        case 'getVar':
+            if (args[0] === 'textTmp') return Promise.resolve(textTmp)
+            if (args[0] === 'historyMax') return Promise.resolve(historyMax)
+            if (args[0] === 'audioSrc') return Promise.resolve({})
+            return Promise.resolve(null)
+        case 'setHistoryMax':
+            return Promise.resolve(settingHistory(args[0]))
+        case 'sliceStr':
+            return Promise.resolve(sliceStr(args[0], args[1]))
+        case 'saveSettingAll':
+            saveSettingAll(args[0], args[1], args[2])
+            return Promise.resolve(true)
+        case 'getAudioBlob':
+            return Promise.resolve(null)
+        default:
+            return Promise.resolve(null)
+    }
+}
+
+function handleMessage(m, sender) {
     debug('request:', m)
     debug('sender:', sender && sender.url ? sender.url : sender)
     let tabId = getJSONValue(sender, 'tab.id')
@@ -96,7 +165,7 @@ B.onMessage.addListener(function (m, sender, sendResponse) {
     } else if (m.action === 'saveSetting') {
         saveSettingAll(m.setting, m.updateIcon, m.resetDialog)
     } else if (m.action === 'copy') {
-        execCopy(m.text) // 后台复制，页面才不会失去焦点
+        offscreenRequest({action: 'offscreen.copy', text: m.text}).catch(err => debug('copy error:', err))
     } else if (m.action === 'transWindow') {
         openTransWindow()
     } else if (m.action === 'onRecord') {
@@ -115,28 +184,36 @@ B.onMessage.addListener(function (m, sender, sendResponse) {
         getOcrText(tabId, m.base64).catch()
     } else if (m.action === 'textTmp') {
         textTmp = m.text // 划词文字缓存
+    } else if (m.action === 'clearOcrToken') {
+        ocrClearRequested = true
+        ocrExpires = 0
+        ocrToken = ''
     }
-})
+}
 
 // 监听快捷键
 B.commands.onCommand.addListener(function (command) {
     command = command + ''
-    if (command === 'openWindow') {
-        openTransWindow()
-    } else if (command === 'cropImage') {
-        cropImageSendMsg()
-    } else if (command === 'stopPlayAudio') {
+    if (command === 'stopPlayAudio') {
         stopAudio()
-    } else if (command === 'clipboardTrans') {
-        clipboardTrans()
-    } else if (command === 'toggleScribble') {
-        let scribbleTmp = window.scribbleTmp || 'off'
-        if (['direct', 'clickIcon'].includes(setting.scribble)) scribbleTmp = 'off';
-        else if (setting.scribble === 'off' && scribbleTmp === 'off') scribbleTmp = 'direct';
-        [setting.scribble, scribbleTmp] = [scribbleTmp, setting.scribble] // 交换
-        window.scribbleTmp = scribbleTmp
-        saveSettingAll(setting, true) // 保存
+        return
     }
+    ensureInit().then(() => {
+        if (command === 'openWindow') {
+            openTransWindow()
+        } else if (command === 'cropImage') {
+            cropImageSendMsg()
+        } else if (command === 'clipboardTrans') {
+            clipboardTrans()
+        } else if (command === 'toggleScribble') {
+            let scribbleTmp = scribbleTmpMemory || 'off'
+            if (['direct', 'clickIcon'].includes(setting.scribble)) scribbleTmp = 'off';
+            else if (setting.scribble === 'off' && scribbleTmp === 'off') scribbleTmp = 'direct';
+            [setting.scribble, scribbleTmp] = [scribbleTmp, setting.scribble] // 交换
+            scribbleTmpMemory = scribbleTmp
+            saveSettingAll(setting, true) // 保存
+        }
+    }).catch(err => debug('command error:', err))
 })
 
 async function runTranslate(tabId, m) {
@@ -163,58 +240,38 @@ async function runTranslate(tabId, m) {
         })
     })
 
-    // 自动朗读
-    autoPlayTTS(tabId, text, srcLan).then(_ => null)
+    // 自动朗读：本版已裁剪语音链路
 }
 
 function runTranslateTTS(tabId, m) {
-    let list = conf.translateList
-    let tList = conf.translateTTSList
-    let {name, type, text, lang} = m
-    let message = {action: 'playSound', nav: 'translate', name, type, status: 'end'}
-    playTTS(name === setting.localSoundReplace ? 'local' : name, text, lang).then(() => {
-        sandFgMessage(tabId, message)
-    }).catch(err => {
-        debug(`${name} sound error:`, err)
-        let errMsg = `${tList[name] ? tList[name] : list[name] + '朗读'}出错`
-        sandFgMessage(tabId, Object.assign({}, message, {error: errMsg}))
-    })
+    // 语音链路已裁剪，直接回结束状态避免界面停在"播放中"
+    sandFgMessage(tabId, {action: 'playSound', nav: 'translate', name: m.name, type: m.type, status: 'end'})
 }
 
 function runDictionary(tabId, m) {
-    let {action, text} = m
-    window.dictionarySounds = {} // 返回的发音缓存
-    setting.dictionaryList.forEach(name => {
-        sdkInit(`${name}Dictionary`).then(sd => {
-            sd.query(text).then(result => {
-                debug(`${name}:`, result)
-                let {sound} = result
-                if (sound && sound.length > 0) dictionarySounds[name] = sound // 记录发音
-                sandFgMessage(tabId, {action, name, result})
-            }).catch(error => {
-                sandFgMessage(tabId, {action, name, text, error})
-            })
-
-            // 链接
-            sandFgMessage(tabId, {action: 'link', type: action, name, link: sd.link(text)})
+    // 词典 SDK 依赖 querySelector/innerHTML，service worker 没有 DOM，
+    // 交给 offscreen document 执行后回传纯数据
+    ensureInit().then(() => offscreenRequest({
+        action: 'offscreen.dictionary',
+        text: m.text,
+        list: setting.dictionaryList || [],
+        setting: Object.assign({}, setting),
+    })).then(reply => {
+        let items = (reply && reply.items) || []
+        items.forEach(item => {
+            if (item.error) {
+                sandFgMessage(tabId, {action: m.action, name: item.name, text: m.text, error: item.error})
+            } else {
+                sandFgMessage(tabId, {action: m.action, name: item.name, result: item.result})
+            }
+            sandFgMessage(tabId, {action: 'link', type: m.action, name: item.name, link: item.link || ''})
         })
-    })
-
-    // 自动朗读
-    setTimeout(() => {
-        autoPlayAudio(tabId, text).then(_ => null)
-    }, 300)
+        if (reply && reply.error) debug('offscreen dictionary error:', reply.error)
+    }).catch(err => debug('dictionary error:', err))
 }
 
 function runPlaySound(tabId, m) {
-    let {action, nav, name, type, url} = m
-    playAudio(url).then(() => {
-        sandFgMessage(tabId, {action, nav, name, type, status: 'end'})
-    }).catch(err => {
-        debug(`${name} sound error:`, err)
-        let title = conf.dictionaryList[name] || conf.translateList[name] || ''
-        sandFgMessage(tabId, {action, nav, name, type, error: `${title}发音出错`})
-    })
+    sandFgMessage(tabId, {action: m.action, nav: m.nav, name: m.name, type: m.type, status: 'end'})
 }
 
 function cropImageSendMsg() {
@@ -223,18 +280,19 @@ function cropImageSendMsg() {
 
 function capturePic(tab, m) {
     B.tabs.captureVisibleTab(tab.windowId, {}, function (data) {
-        let im = document.createElement("img")
-        im.onload = function () {
-            let ca = document.createElement("canvas")
-            ca.width = m.width
-            ca.height = m.height
-            let ca2d = ca.getContext("2d")
-            let t = im.height / m.innerHeight
-            ca2d.drawImage(im, m.startX * t, m.startY * t, m.width * t, m.height * t, 0, 0, m.width, m.height)
-            let b = ca.toDataURL("image/jpeg")
-            getOcrText(tab.id, b).catch()
-        }
-        im.src = data
+        if (!data) return
+        offscreenRequest({
+            action: 'offscreen.crop',
+            dataUrl: data,
+            width: m.width,
+            height: m.height,
+            innerHeight: m.innerHeight,
+            startX: m.startX,
+            startY: m.startY,
+        }).then(reply => {
+            if (reply && reply.ok && reply.dataUrl) getOcrText(tab.id, reply.dataUrl).catch()
+            else debug('crop failed:', reply && reply.error)
+        }).catch(err => debug('crop error:', err))
     })
 }
 
@@ -270,9 +328,10 @@ async function getOcrText(tabId, base64) {
 
 function getOcrToken() {
     return new Promise((resolve, reject) => {
-        if (localStorage['clearOcrExpires'] !== 'true') {
-            localStorage['clearOcrExpires'] = 'false'
+        if (ocrClearRequested) {
+            ocrClearRequested = false
             ocrExpires = 0
+            ocrToken = ''
         }
         if (ocrExpires - 10 > getTimestamp()) return resolve(ocrToken)
         if (setting.ocrType === 'baidu') {
@@ -323,14 +382,13 @@ function saveSettingAll(data, updateIcon, resetDialog) {
 }
 
 function changeBrowserIcon(scribble) {
-    B.browserAction.setIcon({path: `icon/128${scribble === 'off' ? '_off' : ''}.png`})
-    // setBrowserAction(scribble === 'off' ? 'OFF' : '')
+    B.action.setIcon({path: `icon/128${scribble === 'off' ? '_off' : ''}.png`})
 }
 
 function setBrowserAction(text) {
-    B.browserAction.setBadgeText({text: text || ''})
-    B.browserAction.setBadgeBackgroundColor({color: 'red'})
-    isFirefox && B.browserAction.setBadgeTextColor({color: 'white'})
+    B.action.setBadgeText({text: text || ''})
+    B.action.setBadgeBackgroundColor({color: 'red'})
+    isFirefox && B.action.setBadgeTextColor({color: 'white'})
 }
 
 function changeMenu(name, isAdd) {
@@ -339,23 +397,20 @@ function changeMenu(name, isAdd) {
 }
 
 function addMenu(name, title, url) {
-    // {type: "separator"}
     let mid = md5(name)
+    let pageId = 'page_' + mid
+    let selId = 'selection_' + mid
+    menuUrls[pageId] = url
+    menuUrls[selId] = url
     B.contextMenus.create({
-        id: 'page_' + mid,
+        id: pageId,
         title: title + '首页',
         contexts: ["page"],
-        onclick: function () {
-            B.tabs.create({url: (new URL(url)).origin})
-        }
     })
     B.contextMenus.create({
-        id: 'selection_' + mid,
+        id: selId,
         title: title + "“%s”",
         contexts: ["selection"],
-        onclick: function (info) {
-            B.tabs.create({url: url.format(decodeURIComponent(info.selectionText))})
-        }
     })
 }
 
@@ -381,18 +436,15 @@ function openWindow(wid, width, height, url, reopen) {
     let name = `_window_${wid}`
     let openFn = function (width, height, left, top) {
         let o = {type: 'popup', width, height, url}
-
-        // 居中
-        let screen = window.screen
-        o.left = Math.floor(left > 0 ? left : (screen.width - o.width) / 2)
-        o.top = Math.floor(top > 0 ? top : (screen.height - o.height) / 2)
-
-        B.windows.create(o, w => window[name] = w.id)
+        // MV3: service worker 没有 window.screen，位置交给浏览器决定
+        if (left > 0) o.left = Math.floor(left)
+        if (top > 0) o.top = Math.floor(top)
+        B.windows.create(o, w => G[name] = w.id)
     }
-    let id = window[name]
+    let id = G[name]
     if (id) {
         B.windows.get(id, function (w) {
-            if (!B.runtime.lastError && w.id) {
+            if (!B.runtime.lastError && w && w.id) {
                 if (reopen) {
                     B.windows.remove(w.id)
                     setTimeout(() => openFn(w.width, w.height, w.left, w.top), 100)
@@ -428,8 +480,8 @@ function createHistory(m) {
     if (!text) return
 
     // 排除和最后一次记录相同内容
-    if (window.lastHistory === text) return
-    window.lastHistory = text
+    if (lastHistory === text) return
+    lastHistory = text
 
     // 排除扩展内查询
     if (formUrl) {
@@ -460,7 +512,7 @@ function createHistory(m) {
 // 历史记录设置
 function settingHistory(n) {
     historyMax = Number(n)
-    localStorage.setItem('historyMax', n)
+    B.storage.local.set({historyMax: historyMax})
 }
 
 function minCss(s) {
@@ -485,156 +537,42 @@ async function autoLang(text) {
     return lang
 }
 
+/* 语音 / 朗读 / 发音 / 跟读链路：本版暂不实现。
+   MV3 的 service worker 没有 Audio 与 DOM，保留同名 no-op，
+   避免旧页面与快捷键调用时报错。 */
 async function autoPlayTTS(tabId, text, lang) {
-    let list = conf.translateTTSList || {}
-    let arr = setting.translateTTSList || []
-    if (lang === 'auto') lang = await autoLang(text)
-    for (let name of arr) {
-        let message = {action: 'playSound', nav: 'translate', name, type: 'source', status: 'end'}
-        await sandFgMessage(tabId, Object.assign({}, message, {status: 'start'}))
-        await playTTS(name, text, lang).then(() => {
-            sandFgMessage(tabId, message)
-        }).catch(err => {
-            debug(`${name} sound error:`, err)
-            sandFgMessage(tabId, Object.assign({}, message, {error: `${list[name] || '发音'}出错`}))
-        })
-    }
+    return
 }
 
 function playTTS(name, text, lang) {
-    return new Promise((resolve, reject) => {
-        stopAudio()
-        sdkInit(`${name}Translate`).then(sd => {
-            sd.tts(text, lang).then(val => {
-                if (name === 'local') return resolve()
-                if (Array.isArray(val)) {
-                    (async function () {
-                        let ok = false
-                        let err = new Error()
-                        for (let i = 0; i < val.length; i++) {
-                            await playAudio(val[i]).then(() => {
-                                if (!ok) ok = true // 为更好的兼容，只要有一次播放成功就算播放成功
-                            }).catch(e => {
-                                err = e
-                            })
-                        }
-                        ok ? resolve() : reject(err)
-                    })()
-                } else {
-                    playAudio(val).then(() => {
-                        resolve()
-                    }).catch(err => {
-                        reject(err)
-                    })
-                }
-            }).catch(err => {
-                reject(err)
-            })
-        })
-    })
+    return Promise.resolve()
 }
 
 async function autoPlayAudio(tabId, text) {
-    let list = conf.dictionaryList || {}
-    let sounds = window.dictionarySounds
-    let type = setting.dictionaryReader || 'us'
-    let arr = setting.dictionarySoundList || []
-    for (let name of arr) {
-        let message = {action: 'playSound', nav: 'dictionary', name, type, status: 'end'}
-        await sandFgMessage(tabId, Object.assign({}, message, {status: 'start'})) // 显示开始朗读图标
-        let url = ''
-        if (sounds[name]) {
-            url = getSoundUrl(sounds[name], type) // 缓存中获取
-        } else {
-            let sdkRun = {}
-            await sdkInit(`${name}Dictionary`).then(r => {
-                sdkRun = r
-            })
-            await sdkRun.query(text).then(r => {
-                if (r.sound) url = getSoundUrl(r.sound, type) // 接口中获取
-            }).catch(error => {
-                debug(`${name} dictionary error:`, error)
-            })
-        }
-        debug('_playAudio_', name, type, url)
-        if (!url) continue // 没有发音跳过
-
-        // 播放声音
-        await playAudio(url).then(() => {
-            sandFgMessage(tabId, message)
-        }).catch(err => {
-            debug(`${name} sound error:`, err)
-            sandFgMessage(tabId, Object.assign({}, message, {error: `${list[name] || ''}发音出错`}))
-        })
-    }
-    debug('_playAudio_ finish.')
+    return
 }
 
 function getSoundUrl(arr, type) {
-    for (let v of arr) if (v.type === type && !v.isWoman) return v.url
     return ''
 }
 
 function stopAudio() {
-    let a = window._Audio
-    if (a) a.pause()
     if (B.tts && B.tts.stop) B.tts.stop()
 }
 
 function playAudio(url) {
-    return new Promise((resolve, reject) => {
-        if (!window._Audio) window._Audio = new Audio()
-        let a = window._Audio
-        let blobUrl = null
-        if (typeof url === 'string') {
-            a.src = url
-        } else if (typeof url === 'object') {
-            blobUrl = URL.createObjectURL(url)
-            a.src = blobUrl
-        } else {
-            return reject('Audio url error:', url)
-        }
-        a.onended = function () {
-            // if (blobUrl) URL.revokeObjectURL(blobUrl) // 释放内存
-            resolve()
-            let url = a.src // 记录最后一次播放的链接
-            window.audioSrc = {url}
-            getAudioBlob(url).then(b => window.audioSrc.blob = b)
-        }
-        a.onerror = function (err) {
-            reject(err)
-        }
-        let playPromise = a.play()
-        if (playPromise !== undefined) {
-            playPromise.catch(err => {
-                // reject(err)
-                resolve()
-            })
-        }
-    })
+    return Promise.resolve()
 }
 
-// 缓存音频文件
 async function getAudioBlob(url, retry) {
-    let b
-    retry = retry || 3
-    for (let i = 0; i < retry; i++) {
-        await httpGet(url, 'blob').then(blob => {
-            // console.log(blob)
-            b = blob
-        }).catch(err => {
-            console.warn('httpGet:' + err)
-        })
-        if (b) return b
-    }
     return null
 }
 
 function sdkInit(name) {
     return new Promise((resolve, reject) => {
         if (sdk[name]) return resolve(sdk[name])
-        if (typeof window[name] === 'function') {
-            sdk[name] = new window[name]().init()
+        if (typeof G[name] === 'function') {
+            sdk[name] = new G[name]().init()
             resolve(sdk[name])
         } else {
             let err = name + ' not exist!'
@@ -644,14 +582,7 @@ function sdkInit(name) {
     })
 }
 
-function loadJs(arr, type) {
-    arr.forEach(k => {
-        let el = document.createElement("script")
-        el.type = 'text/javascript'
-        el.src = `/js/${type || 'translate'}/${k}.js`
-        document.head.appendChild(el)
-    })
-}
+// MV3: 禁止动态注入 script 标签，SDK 由 sw.js 用 importScripts 静态装载
 
 function invertObject(obj) {
     let r = {}
@@ -739,48 +670,38 @@ function cleanPopup(url) {
 function createTmpTab(id, url, timeout) {
     let tabName = `_tmp_tab_${id || 'one'}`
     removeTmpTab(id) // 关闭
-    B.tabs.create({active: false, url}, tab => window[tabName] = tab.id)
+    B.tabs.create({active: false, url}, tab => G[tabName] = tab.id)
     if (timeout > 1000) _setTimeout(id, () => removeTmpTab(id), timeout)  // 定时关闭窗口，减少内存占用
 }
 
 // 关闭临时标签
 function removeTmpTab(id) {
     let tabName = `_tmp_tab_${id || 'one'}`
-    let tabId = window[tabName]
+    let tabId = G[tabName]
     if (!tabId) return
     B.tabs.remove(tabId, () => B.runtime.lastError) // 关闭
-    window[tabName] = null
+    G[tabName] = null
 }
 
 // 强制刷新临时标签
 function reloadTmpTab(id) {
     let tabName = `_tmp_tab_${id || 'one'}`
-    let tabId = window[tabName]
+    let tabId = G[tabName]
     if (tabId) B.tabs.reload(tabId, {bypassCache: true}, () => B.runtime.lastError) // 重新加载
 }
 
 function openIframe(id, url, timeout) {
     timeout = timeout || 20 * 1000 // 默认 20 秒
-    let ifrId = `_iframe_${id || 'one'}`
-    let el = document.getElementById(ifrId)
-    if (!el) {
-        el = document.createElement('iframe')
-        el.id = ifrId
-        el.src = url
-        document.body.appendChild(el)
-    } else {
-        el.src = url
-    }
-
-    // 定时删除，减小内存占用
-    _setTimeout(id, () => el && el.remove(), timeout)
-    return el
+    // MV3: iframe 属于 DOM 能力，改在 offscreen document 中创建
+    offscreenRequest({action: 'offscreen.iframe', id: id, url: url})
+        .catch(err => debug('openIframe error:', err))
+    _setTimeout(id, () => removeIframe(id), timeout)
+    return null
 }
 
 function removeIframe(id) {
-    let ifrId = `_iframe_${id || 'one'}`
-    let el = document.getElementById(ifrId)
-    el && el.remove()
+    offscreenRequest({action: 'offscreen.removeIframe', id: id})
+        .catch(err => debug('removeIframe error:', err))
 }
 
 function sliceStr(text, maxLen) {

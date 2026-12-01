@@ -1,0 +1,123 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        { "header": "X-Frame-Options", "operation": "remove" },
+        { "header": "Content-Security-Policy", "operation": "remove" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||deepl.com/",
+      "resourceTypes": ["sub_frame"]
+    }
+  },
+  {
+    "id": 2,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        { "header": "X-Frame-Options", "operation": "remove" },
+        { "header": "Content-Security-Policy", "operation": "remove" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||fanyi.sogou.com/",
+      "resourceTypes": ["sub_frame"]
+    }
+  },
+  {
+    "id": 10,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "Origin", "operation": "set", "value": "https://fanyi.youdao.com" },
+        { "header": "Referer", "operation": "set", "value": "https://fanyi.youdao.com/" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||fanyi.youdao.com/",
+      "resourceTypes": ["xmlhttprequest"]
+    }
+  },
+  {
+    "id": 11,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "Origin", "operation": "set", "value": "https://translate.alibaba.com" },
+        { "header": "Referer", "operation": "set", "value": "https://translate.alibaba.com/" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||translate.alibaba.com/",
+      "resourceTypes": ["xmlhttprequest"]
+    }
+  },
+  {
+    "id": 12,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "Origin", "operation": "set", "value": "https://dict.eudic.net/" },
+        { "header": "Referer", "operation": "set", "value": "https://dict.eudic.net/" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||api.frdic.com/",
+      "resourceTypes": ["xmlhttprequest"]
+    }
+  },
+  {
+    "id": 13,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "Origin", "operation": "set", "value": "https://fanyi.so.com" },
+        { "header": "Referer", "operation": "set", "value": "https://fanyi.so.com/" },
+        { "header": "pro", "operation": "set", "value": "fanyi" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||fanyi.so.com/",
+      "resourceTypes": ["xmlhttprequest"]
+    }
+  },
+  {
+    "id": 14,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "Origin", "operation": "set", "value": "https://www.deepl.com" },
+        { "header": "Referer", "operation": "set", "value": "https://www.deepl.com/" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||www.deepl.com/jsonrpc",
+      "resourceTypes": ["xmlhttprequest"]
+    }
+  },
+  {
+    "id": 15,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "Origin", "operation": "set", "value": "https://fanyi.sogou.com" },
+        { "header": "Referer", "operation": "set", "value": "https://fanyi.sogou.com/" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||fanyi.sogou.com/reventondc",
+      "resourceTypes": ["xmlhttprequest"]
+    }
+  }
+]

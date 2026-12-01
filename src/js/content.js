@@ -53,6 +53,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
 // 监听消息
 B.onMessage.addListener(function (m, sender, sendResponse) {
+    // MV3: 带 to 的定向消息由目标上下文处理，这里不能抢先回空响应
+    if (!m || m.to) return
     sendResponse()
     debug('request:', m)
     // debug('sender:', sender)
@@ -143,7 +145,8 @@ function initDialog() {
         addClass(dialog.el, 'dmx_popup')
         isFullscreen ? addClass(dialog.el, 'fullscreen') : addClass(document.documentElement, 'dmx_popup')
         A('#dmx_close,#dmx_pin,#dmx_fullscreen').forEach(e => e.remove())
-        if (B.getBackgroundPage) textTmp = B.getBackgroundPage().textTmp // 读取后台缓存
+        // MV3: 通过消息读取后台缓存，替代 getBackgroundPage()
+        bgCall('getVar', 'textTmp').then(v => { if (v) textTmp = v }).catch(() => null)
     }
 
     // 划词查询

@@ -177,13 +177,13 @@ function youdaoTranslate() {
         },
         init() {
             this.langMapInvert = invertObject(this.langMap)
-            let str = localStorage.getItem('youdaoToken')
+            let str = lsGet('youdaoToken')
             if (str) this.token = JSON.parse(str)
             return this
         },
         setToken(options) {
             this.token = Object.assign(this.token, options)
-            localStorage.setItem('youdaoToken', JSON.stringify(this.token))
+            lsSet('youdaoToken', JSON.stringify(this.token))
         },
         getToken() {
             return new Promise((resolve, reject) => {

@@ -147,20 +147,13 @@ function sogouTranslate() {
                 let url = `https://fanyi.sogou.com/?keyword=${encodeURI(q)}&transfrom=${srcLan}&transto=${tarLan}&model=general`
                 let pageId = 'fy_soGou'
                 openIframe(pageId, url, 60 * 1000)
-                httpGet(url, 'document').then(r => {
-                    // 获取翻译结果
+                httpGet(url, 'text').then(r => {
+                    // MV3: service worker 没有 DOMParser，直接对 HTML 文本做正则提取
                     let data
-                    let sEl = r.querySelectorAll('script')
-                    for (let i = 0; i < sEl.length; i++) {
-                        let el = sEl[i]
-                        if (el.getAttribute('src')) continue
-                        let s = el.textContent
-                        if (!s) continue
-                        let arr = s.match(/window\.__INITIAL_STATE__=(.*?);\(function\(\){var s;/m)
-                        if (!arr || arr.length < 2) continue
+                    let arr = String(r).match(/window\.__INITIAL_STATE__=(.*?);\(function\(\){var s;/m)
+                    if (arr && arr[1]) {
                         try {
                             data = JSON.parse(arr[1])
-                            if (data) break
                         } catch (e) {
                             debug('json error!')
                             return reject('JSON.parse Error!')

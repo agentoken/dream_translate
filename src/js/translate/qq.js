@@ -57,19 +57,15 @@ function qqTranslate() {
         },
         init() {
             this.langMapInvert = invertObject(this.langMap)
-            let str = localStorage.getItem('qqToken')
+            let str = lsGet('qqToken')
             if (str) this.token = JSON.parse(str)
             this.getCookieAll()
-
-            // 30s刷新页面
-            setInterval(() => {
-                this.getToken().catch(err => debug('qq getToken error:', err))
-            }, 30 * 1000)
+            // MV3: service worker 会被回收，不再用 setInterval 定时刷新 token
             return this
         },
         setToken(options) {
             this.token = Object.assign(this.token, options)
-            localStorage.setItem('qqToken', JSON.stringify(this.token))
+            lsSet('qqToken', JSON.stringify(this.token))
         },
         getToken() {
             return new Promise((resolve, reject) => {

@@ -95,13 +95,13 @@ function bingTranslate() {
         lanTTS: ["zh", "en", "jp", "th", "spa", "ara", "fra", "kor", "ru", "de", "pt", "it", "el", "nl", "pl", "fin", "cs", "bul"],
         init() {
             this.langMapInvert = invertObject(this.langMap)
-            let str = localStorage.getItem('bingToken')
+            let str = lsGet('bingToken')
             if (str) this.token = JSON.parse(str)
             return this
         },
         setToken(options) {
             this.token = Object.assign(this.token, options)
-            localStorage.setItem('bingToken', JSON.stringify(this.token))
+            lsSet('bingToken', JSON.stringify(this.token))
         },
         getToken() {
             return new Promise((resolve, reject) => {

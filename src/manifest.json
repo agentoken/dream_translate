@@ -1,23 +1,18 @@
 {
   "name": "梦想划词翻译—聚合词典搜索",
   "description": "梦想划词翻译是为阅读和学习外语而开发的一款翻译和查词工具，聚合数十款在线词典和在线翻译。",
-  "version": "1.6.27",
-  "manifest_version": 2,
+  "version": "1.6.28",
+  "manifest_version": 3,
   "icons": {
     "128": "icon/128.png"
   },
   "background": {
-    "scripts": [
-      "js/lib/md5.min.js",
-      "js/common.js",
-      "js/db.js",
-      "js/background.js"
-    ]
+    "service_worker": "js/sw.js"
   },
   "content_scripts": [
     {
       "matches": [
-        "\u003Call_urls>"
+        "<all_urls>"
       ],
       "js": [
         "js/common.js",
@@ -31,21 +26,28 @@
     {
       "all_frames": true,
       "matches": [
-        "\u003Call_urls>"
+        "<all_urls>"
       ],
       "js": [
         "js/frame.js"
       ]
     }
   ],
-  "browser_action": {
+  "action": {
     "default_popup": "html/popup.html",
     "default_title": "梦想划词翻译",
     "default_icon": "icon/128.png"
   },
   "web_accessible_resources": [
-    "css/*",
-    "html/*"
+    {
+      "resources": [
+        "css/*",
+        "html/*"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
   ],
   "permissions": [
     "storage",
@@ -54,14 +56,26 @@
     "cookies",
     "contextMenus",
     "webRequest",
-    "webRequestBlocking",
     "unlimitedStorage",
     "tts",
-    "\u003Call_urls>"
+    "offscreen",
+    "declarativeNetRequestWithHostAccess"
   ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "dmx_rules",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
   "homepage_url": "https://github.com/ryanker/dream_translate",
   "commands": {
-    "_execute_browser_action": {
+    "_execute_action": {
       "description": "打开翻译面板",
       "suggested_key": {
         "default": "Alt+D"
@@ -69,7 +83,6 @@
     },
     "openWindow": {
       "description": "打开翻译窗口",
-      "global": true,
       "suggested_key": {
         "default": "Ctrl+Shift+9"
       }
@@ -94,5 +107,3 @@
     }
   }
 }
-
-

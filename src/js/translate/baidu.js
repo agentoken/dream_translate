@@ -40,13 +40,13 @@ function baiduTranslate() {
             return f = ye(f, "+-3^+b+-f"), 0 > (f ^= a) && (f = 2147483648 + (2147483647 & f)), (f %= 1e6).toString() + "." + (f ^ o)
         },
         init() {
-            let str = localStorage.getItem('baiduToken')
+            let str = lsGet('baiduToken')
             if (str) this.token = JSON.parse(str)
             return this
         },
         setToken(options) {
             this.token = Object.assign(this.token, options)
-            localStorage.setItem('baiduToken', JSON.stringify(this.token))
+            lsSet('baiduToken', JSON.stringify(this.token))
         },
         getToken() {
             return new Promise((resolve, reject) => {

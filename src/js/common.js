@@ -16,11 +16,10 @@
  * https://crxdoc-zh.appspot.com/extensions/
  */
 const isDebug = true
-window.isFirefox = navigator.userAgent.includes("Firefox")
-// window.isFirefox = typeof browser !== "undefined" && Object.getPrototypeOf(browser) === Object.prototype
+const G = typeof window !== 'undefined' ? window : globalThis
+G.isFirefox = typeof navigator !== 'undefined' && navigator.userAgent.includes('Firefox')
+// MV3: chrome.extension / chrome.app / chrome.browserAction 全部移除
 const B = {
-    extension: chrome.extension,
-    getBackgroundPage: chrome.extension.getBackgroundPage,
     windows: chrome.windows,
     commands: chrome.commands,
     runtime: chrome.runtime,
@@ -29,13 +28,14 @@ const B = {
     onMessage: chrome.runtime.onMessage,
     sendMessage: chrome.runtime.sendMessage,
     storage: chrome.storage,
-    browserAction: chrome.browserAction,
+    action: chrome.action,
     contextMenus: chrome.contextMenus,
     webRequest: chrome.webRequest,
     cookies: chrome.cookies,
     tabs: chrome.tabs,
     tts: chrome.tts,
-    app: chrome.app,
+    dnr: chrome.declarativeNetRequest,
+    offscreen: chrome.offscreen,
 }
 String.prototype.format = function () {
     let args = arguments
@@ -73,7 +73,6 @@ function storageShowAll() {
 function storage(type, method, options) {
     return new Promise((resolve, reject) => {
         if (!isFirefox) {
-            if (typeof B.app.isInstalled === 'undefined') return reject('The extension has been updated!')
             let callback = function (r) {
                 let err = B.runtime.lastError
                 err ? reject(err) : resolve(r)
@@ -98,7 +97,6 @@ function storage(type, method, options) {
 function cookies(method, options) {
     return new Promise((resolve, reject) => {
         if (!isFirefox) {
-            if (typeof B.app.isInstalled === 'undefined') return reject('The extension has been updated!')
             let callback = function (r) {
                 let err = B.runtime.lastError
                 err ? reject(err) : resolve(r)
@@ -129,7 +127,6 @@ function cookies(method, options) {
 function sendMessage(message) {
     return new Promise((resolve, reject) => {
         if (!isFirefox) {
-            if (typeof B.app.isInstalled === 'undefined') return reject('The extension has been updated!')
             B.sendMessage(message, r => B.runtime.lastError ? reject(B.runtime.lastError) : resolve(r))
         } else {
             browser.runtime.sendMessage(message).then(r => resolve(r), err => reject(err))
@@ -140,7 +137,6 @@ function sendMessage(message) {
 function sendTabMessage(tabId, message) {
     return new Promise((resolve, reject) => {
         if (!isFirefox) {
-            if (typeof B.app.isInstalled === 'undefined') return reject('The extension has been updated!')
             tabId && B.tabs.sendMessage(tabId, message, r => B.runtime.lastError ? reject(B.runtime.lastError) : resolve(r))
         } else {
             tabId && browser.tabs.sendMessage(tabId, message).catch(err => debug('send error:', err))
@@ -151,12 +147,8 @@ function sendTabMessage(tabId, message) {
 
 function sandFgMessage(id, message) {
     if (id === 'popup') {
-        let popup = B.extension.getViews({type: 'popup'})
-        if (popup.length > 0) {
-            return sendMessage(message)
-        } else {
-            return Promise.resolve()
-        }
+        // MV3: getViews 不再可靠，直接广播；无接收者时忽略错误
+        return sendMessage(message).catch(() => Promise.resolve())
     } else {
         return sendTabMessage(id, message)
     }
@@ -178,12 +170,11 @@ function getActiveTabId() {
 }
 
 function onBeforeSendHeadersAddListener(callback, filter, opt_extraInfoSpec) {
-    if (!opt_extraInfoSpec) opt_extraInfoSpec = Object.values(B.webRequest.OnBeforeSendHeadersOptions)
-    B.webRequest.onBeforeSendHeaders.addListener(callback, filter, opt_extraInfoSpec)
+    // MV3 不允许阻塞式修改请求头，等价规则见 rules.json（declarativeNetRequest）
+    debug('request header rewrite handled by DNR:', filter)
 }
 
 function onBeforeSendHeadersRemoveListener(callback) {
-    B.webRequest.onBeforeSendHeaders.removeListener(callback)
 }
 
 function requestHeadersFormat(s) {
@@ -199,33 +190,28 @@ function requestHeadersFormat(s) {
 }
 
 function onBeforeRequestAddListener(callback, filter, extraInfoSpec) {
-    if (!extraInfoSpec) {
-        extraInfoSpec = ["blocking", "extraHeaders", "requestBody"] // 解决 chrome 审核机制太垃圾，提示没有使用到 webRequestBlocking
-        extraInfoSpec = Object.values(B.webRequest.OnBeforeRequestOptions)
-    }
-    B.webRequest.onBeforeRequest.addListener(callback, filter, extraInfoSpec)
+    // MV3 保留 webRequest 的观察能力；blocking / extraHeaders 不再可用
+    B.webRequest && B.webRequest.onBeforeRequest.addListener(callback, filter, ['requestBody'])
 }
 
 function onBeforeRequestRemoveListener(callback) {
-    B.webRequest.onBeforeRequest.removeListener(callback)
+    B.webRequest && B.webRequest.onBeforeRequest.removeListener(callback)
 }
 
 function onHeadersReceivedAddListener(callback, filter, extraInfoSpec) {
-    if (!extraInfoSpec) extraInfoSpec = Object.values(B.webRequest.OnHeadersReceivedOptions)
-    B.webRequest.onHeadersReceived.addListener(callback, filter, extraInfoSpec)
+    // 删除 X-Frame-Options / CSP 改由 rules.json 的响应头规则完成
+    debug('response header rewrite handled by DNR:', filter)
 }
 
 function onHeadersReceivedRemoveListener(callback) {
-    B.webRequest.onHeadersReceived.removeListener(callback)
 }
 
 function onCompletedAddListener(callback, filter, extraInfoSpec) {
-    if (!extraInfoSpec) extraInfoSpec = Object.values(B.webRequest.OnCompletedOptions)
-    B.webRequest.onCompleted.addListener(callback, filter, extraInfoSpec)
+    B.webRequest && B.webRequest.onCompleted.addListener(callback, filter, [])
 }
 
 function onCompletedRemoveListener(callback) {
-    B.webRequest.onCompleted.removeListener(callback)
+    B.webRequest && B.webRequest.onCompleted.removeListener(callback)
 }
 
 function onRemoveFrame(details) {
@@ -565,44 +551,59 @@ function loading(text) {
 </div>`)
 }
 
-// 过滤 HTML，防止XSS
+// 过滤 HTML，防止XSS（MV3: service worker 中没有 document）
 function HTMLEncode(s) {
-    let d = document.createElement('div')
-    d.textContent = s
-    return d.innerHTML || ''
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
 }
 
 function uniqueArray(arr) {
     return [...new Set(arr)]
 }
 
-function httpGet(url, type, headers, notStrict) {
-    return new Promise((resolve, reject) => {
-        let c = new XMLHttpRequest()
-        c.responseType = type || 'text'
-        c.timeout = 20000
-        c.onload = function (e) {
-            if (notStrict) {
-                resolve(this.response)
-            } else {
-                if (this.status === 200) {
-                    resolve(this.response)
-                } else {
-                    reject(e)
-                }
-            }
-        }
-        c.ontimeout = function (e) {
-            reject(e)
-        }
-        c.onerror = function (e) {
-            reject(e)
-        }
-        c.open("GET", url)
-        headers && headers.forEach(v => {
-            c.setRequestHeader(v.name, v.value)
+function readHttpResponse(r, type) {
+    if (type === 'json') return r.json()
+    if (type === 'blob') return r.blob()
+    if (type === 'document') {
+        return r.text().then(s => {
+            // 有 DOM 的上下文（offscreen / 扩展页面）返回真正的 Document，
+            // service worker 中退化为文本，由调用方用正则解析
+            return typeof DOMParser !== 'undefined' ? new DOMParser().parseFromString(s, 'text/html') : s
         })
-        c.send()
+    }
+    return r.text()
+}
+
+function safeHeaders(arr) {
+    let h = {}
+    ;(arr || []).forEach(v => {
+        // fetch 不允许设置这些受保护的请求头，交给 declarativeNetRequest
+        if (!/^(host|origin|referer|cookie|sec-|proxy-|connection)/i.test(v.name)) h[v.name] = v.value
+    })
+    return h
+}
+
+function httpGet(url, type, headers, notStrict) {
+    let init = {method: 'GET'}
+    let h = safeHeaders(headers)
+    if (Object.keys(h).length) init.headers = h
+    let ctl = typeof AbortController !== 'undefined' ? new AbortController() : null
+    let timer = null
+    if (ctl) {
+        init.signal = ctl.signal
+        timer = setTimeout(() => ctl.abort(), 20000)
+    }
+    return fetch(url, init).then(r => {
+        if (timer) clearTimeout(timer)
+        if (!notStrict && r.status !== 200) throw new Error('HTTP ' + r.status)
+        return readHttpResponse(r, type)
+    }).catch(e => {
+        if (timer) clearTimeout(timer)
+        throw e
     })
 }
 
@@ -615,35 +616,25 @@ function httpPost(options) {
         timeout: 30000,
         headers: [],
     }, options)
-    return new Promise((resolve, reject) => {
-        let c = new XMLHttpRequest()
-        c.responseType = o.responseType
-        c.timeout = o.timeout
-        c.onload = function (e) {
-            if (this.status === 200 && this.response !== null) {
-                resolve(this.response)
-            } else {
-                reject(e)
-            }
-        }
-        c.ontimeout = function (e) {
-            reject(e)
-        }
-        c.onerror = function (e) {
-            reject(e)
-        }
-        c.open("POST", o.url)
-        if (o.type === 'form') {
-            c.setRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-        } else if (o.type === 'json') {
-            c.setRequestHeader("Content-Type", "application/json; charset=UTF-8")
-        } else if (o.type === 'xml') {
-            c.setRequestHeader("Content-Type", "application/ssml+xml")
-        }
-        o.headers.length > 0 && o.headers.forEach(v => {
-            c.setRequestHeader(v.name, v.value)
-        })
-        c.send(o.body)
+    let h = safeHeaders(o.headers)
+    if (o.type === 'form') h['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
+    else if (o.type === 'json') h['Content-Type'] = 'application/json; charset=UTF-8'
+    else if (o.type === 'xml') h['Content-Type'] = 'application/ssml+xml'
+
+    let init = {method: 'POST', headers: h, body: o.body}
+    let ctl = typeof AbortController !== 'undefined' ? new AbortController() : null
+    let timer = null
+    if (ctl) {
+        init.signal = ctl.signal
+        timer = setTimeout(() => ctl.abort(), o.timeout)
+    }
+    return fetch(o.url, init).then(r => {
+        if (timer) clearTimeout(timer)
+        if (r.status !== 200) throw new Error('HTTP ' + r.status)
+        return readHttpResponse(r, o.responseType)
+    }).catch(e => {
+        if (timer) clearTimeout(timer)
+        throw e
     })
 }
 
@@ -651,14 +642,14 @@ function httpPost(options) {
 function _setTimeout(tid, callback, timeout) {
     tid = `mx_timeoutId_${tid}`
     _clearTimeout(tid)
-    return window[tid] = setTimeout(callback, timeout)
+    return G[tid] = setTimeout(callback, timeout)
 }
 
 function _clearTimeout(tid) {
-    let id = window[tid]
+    let id = G[tid]
     if (id) {
         clearTimeout(id)
-        window[tid] = null
+        G[tid] = null
     }
 }
 
@@ -671,4 +662,80 @@ function encodeURI(s) {
 
 function debug(...data) {
     isDebug && console.log('[DMX DEBUG]', ...data)
+}
+
+/* ===== Manifest V3 兼容层 ===== */
+
+let storageCache = {}
+let offscreenCreating = null
+
+// service worker 没有 localStorage：把 SDK 的 token 缓存映射到 chrome.storage
+function lsInit() {
+    if (typeof document !== 'undefined' || !B.storage || !B.storage.local) return Promise.resolve()
+    return new Promise(resolve => {
+        B.storage.local.get(null, r => {
+            let data = r || {}
+            Object.keys(data).forEach(k => {
+                if (k.indexOf('ls_') === 0) storageCache[k.slice(3)] = data[k]
+            })
+            resolve()
+        })
+    })
+}
+
+function lsGet(key) {
+    if (typeof document !== 'undefined') return localStorage.getItem(key)
+    return Object.prototype.hasOwnProperty.call(storageCache, key) ? storageCache[key] : null
+}
+
+function lsSet(key, value) {
+    if (typeof document !== 'undefined') return localStorage.setItem(key, value)
+    storageCache[key] = value
+    B.storage && B.storage.local && B.storage.local.set({['ls_' + key]: value})
+}
+
+// 唯一的 offscreen document：不使用 AUDIO_PLAYBACK，避免 30 秒自动关闭
+async function setupOffscreenDocument() {
+    if (!B.offscreen || !B.runtime.getContexts) return
+    const url = B.runtime.getURL('html/offscreen.html')
+    const existing = await B.runtime.getContexts({
+        contextTypes: ['OFFSCREEN_DOCUMENT'],
+        documentUrls: [url],
+    })
+    if (existing && existing.length) return
+    if (offscreenCreating) return offscreenCreating
+    offscreenCreating = B.offscreen.createDocument({
+        url: 'html/offscreen.html',
+        reasons: ['DOM_PARSER', 'IFRAME_SCRIPTING', 'CLIPBOARD', 'BLOBS'],
+        justification: '解析词典 HTML、裁剪截图、创建抓取 iframe、写入剪贴板',
+    }).finally(() => offscreenCreating = null)
+    return offscreenCreating
+}
+
+function offscreenRequest(payload) {
+    // 刚创建的 offscreen document 可能还在加载脚本，重试几次避免消息丢失
+    return setupOffscreenDocument().then(() => sendOffscreenMessage(payload, 3))
+}
+
+function sendOffscreenMessage(payload, retries) {
+    return new Promise((resolve, reject) => {
+        B.runtime.sendMessage(Object.assign({to: 'offscreen'}, payload), r => {
+            const err = B.runtime.lastError
+            if (!err) return resolve(r)
+            if (retries > 1) {
+                setTimeout(() => sendOffscreenMessage(payload, retries - 1).then(resolve, reject), 250)
+            } else {
+                reject(err)
+            }
+        })
+    })
+}
+
+// 前台页面用消息调用后台函数，替代 chrome.extension.getBackgroundPage()
+function bgCall(method, ...args) {
+    return sendMessage({to: 'sw', action: 'bgCall', method: method, args: args})
+        .catch(err => {
+            debug('bgCall error:', err)
+            return null
+        })
 }
